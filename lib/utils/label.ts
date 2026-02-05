@@ -20,7 +20,8 @@ export type LabelResult =
 type MatchedFragment = {
   from: number;
   to: number;
-  linkId: string;
+  /** The string literal that identifies the item (linkId or text) */
+  itemIdentifier: string;
   modifier?: "first" | "last";
 };
 
@@ -95,94 +96,10 @@ function buildPositionedNode(
 
 // --- Pattern matching ---
 
-/**
- * Tries to match an answer reference pattern in a positioned AST node.
- * Returns the linkId and optional modifier if matched.
- *
- * Recognized patterns:
- *   %resource.item.where(linkId='<id>').answer.value
- *   %resource.item.where(linkId='<id>').item.where(linkId='<id>').answer.value
- *   %resource.repeat(item).where(linkId='<id>').answer.value
- *   ...with optional .first() / .last() before .value
- *   ...with optional value type suffix like .valueDate
- */
-function matchAnswerPattern(
-  node: PositionedNode,
-): { linkId: string; modifier?: "first" | "last" } | undefined {
-  // We need to collect the chain of invocations
-  const chain = flattenInvocationChain(node);
-  if (!chain) return undefined;
-
-  // Chain should look like:
-  // [%resource, item | repeat(item), where(linkId='...'), (item, where(linkId='...'))*, answer, (first()|last())?, value*]
-
-  let i = 0;
-
-  // Step 1: Must start with %resource
-  if (!isExternalConstant(chain[i], "resource")) return undefined;
-  i++;
-
-  // Step 2: item or repeat(item) traversal
-  if (isIdentifier(chain[i], "item")) {
-    i++;
-  } else if (isFunction(chain[i], "repeat", "item")) {
-    i++;
-  } else {
-    return undefined;
-  }
-
-  // Step 3: where(linkId='...') - extract linkId, possibly nested
-  let linkId: string | undefined;
-  while (i < chain.length) {
-    const whereLinkId = extractWhereLinkId(chain[i]);
-    if (whereLinkId !== undefined) {
-      linkId = whereLinkId;
-      i++;
-      // Check for nested .item.where(linkId='...')
-      if (isIdentifier(chain[i], "item")) {
-        i++;
-        continue;
-      }
-      break;
-    }
-    break;
-  }
-
-  if (linkId === undefined) return undefined;
-
-  // Step 4: .answer
-  if (!isIdentifier(chain[i], "answer")) return undefined;
-  i++;
-
-  // Step 5: optional .first() or .last()
-  let modifier: "first" | "last" | undefined;
-  if (isFunction(chain[i], "first")) {
-    modifier = "first";
-    i++;
-  } else if (isFunction(chain[i], "last")) {
-    modifier = "last";
-    i++;
-  }
-
-  // Step 6: .value or .value<Type> (at least one value-like identifier must follow)
-  if (!isValueIdentifier(chain[i])) return undefined;
-  i++;
-
-  // optional second .value (for choice types: .value.value)
-  if (isValueIdentifier(chain[i])) {
-    i++;
-  }
-
-  // optional .ordinal()
-  if (isFunction(chain[i], "ordinal")) {
-    i++;
-  }
-
-  // Must have consumed everything
-  if (i !== chain.length) return undefined;
-
-  return { linkId, modifier };
-}
+type MatchResult = {
+  itemIdentifier: string;
+  modifier?: "first" | "last";
+};
 
 function flattenInvocationChain(
   node: PositionedNode,
@@ -199,106 +116,122 @@ function flattenInvocationChain(
   return [node];
 }
 
-function isExternalConstant(
-  node: PositionedNode | undefined,
-  name: string,
-): boolean {
-  if (!node || node.type !== "ExternalConstant" || isTerminal(node))
-    return false;
-  return (
-    node.children.length === 1 &&
-    isTerminal(node.children[0]) &&
-    node.children[0].value === name
-  );
-}
-
-function isIdentifier(
-  node: PositionedNode | undefined,
-  name: string,
-): boolean {
-  if (!node) return false;
-  return node.type === "Identifier" && isTerminal(node) && node.value === name;
-}
-
-function isValueIdentifier(node: PositionedNode | undefined): boolean {
-  if (!node) return false;
-  if (node.type !== "Identifier" || !isTerminal(node)) return false;
-  return (
-    node.value === "value" ||
-    (node.value.startsWith("value") && node.value.length > 5)
-  ); // valueDate, valueString, etc.
-}
-
-function isFunction(
-  node: PositionedNode | undefined,
-  name: string,
-  argValue?: string,
-): boolean {
-  if (!node || node.type !== "Function" || isTerminal(node)) return false;
-  const nameNode = node.children[0];
-  if (!nameNode || !isTerminal(nameNode) || nameNode.value !== name)
-    return false;
-  if (argValue !== undefined) {
-    const paramList = node.children[1];
-    if (
-      !paramList ||
-      paramList.type !== "ParamList" ||
-      isTerminal(paramList)
-    )
-      return false;
-    return (
-      paramList.children.length === 1 &&
-      isTerminal(paramList.children[0]) &&
-      paramList.children[0].value === argValue
-    );
+function collectStringLiterals(node: PositionedNode): string[] {
+  if (isTerminal(node)) {
+    if (node.type === "String") {
+      return [node.value.slice(1, -1)]; // strip quotes
+    }
+    return [];
   }
-  // No arg requirement (e.g., .first(), .last())
-  return true;
+  return node.children.flatMap(collectStringLiterals);
 }
 
-function extractWhereLinkId(node: PositionedNode | undefined): string | undefined {
-  if (!node || node.type !== "Function" || isTerminal(node)) return undefined;
+function collectIdentifiers(node: PositionedNode): string[] {
+  if (isTerminal(node)) {
+    return node.type === "Identifier" ? [node.value] : [];
+  }
+  return node.children.flatMap(collectIdentifiers);
+}
+
+function getFunctionName(node: PositionedNode): string | undefined {
+  if (node.type !== "Function" || isTerminal(node)) return undefined;
   const nameNode = node.children[0];
-  if (!nameNode || !isTerminal(nameNode) || nameNode.value !== "where")
-    return undefined;
+  if (!nameNode || !isTerminal(nameNode)) return undefined;
+  return nameNode.value;
+}
 
-  const paramList = node.children[1];
+function getFunctionArgs(node: PositionedNode): PositionedNode | undefined {
+  if (node.type !== "Function" || isTerminal(node)) return undefined;
+  return node.children[1]; // ParamList
+}
+
+/**
+ * Tries to match an answer reference pattern in a positioned AST node.
+ * Uses path-based analysis: flattens the invocation chain, then collects
+ * identifiers (path segments), string literals (item identifiers), and
+ * function names (modifiers) to determine the pattern shape.
+ */
+function matchAnswerPattern(node: PositionedNode): MatchResult | undefined {
+  const chain = flattenInvocationChain(node);
+  if (!chain || chain.length < 2) return undefined;
+
+  // Step 1: Must start with %resource
+  const start = chain[0];
   if (
-    !paramList ||
-    paramList.type !== "ParamList" ||
-    isTerminal(paramList)
-  )
+    !start ||
+    start.type !== "ExternalConstant" ||
+    isTerminal(start) ||
+    start.children.length !== 1 ||
+    !isTerminal(start.children[0]) ||
+    start.children[0].value !== "resource"
+  ) {
     return undefined;
+  }
 
-  if (paramList.children.length !== 1) return undefined;
+  // Step 2: Walk the rest of the chain, collecting path segments and literals
+  const path: string[] = [];
+  const literals: string[] = [];
+  let modifier: "first" | "last" | undefined;
+  let answerSeen = false;
 
-  const equalityExpr = paramList.children[0];
-  if (
-    !equalityExpr ||
-    equalityExpr.type !== "EqualityExpression" ||
-    isTerminal(equalityExpr)
-  )
+  for (let i = 1; i < chain.length; i++) {
+    const node = chain[i];
+
+    if (isTerminal(node) && node.type === "Identifier") {
+      path.push(node.value);
+      if (node.value === "answer") answerSeen = true;
+      continue;
+    }
+
+    const fnName = getFunctionName(node);
+    if (fnName) {
+      // Collect string literals from function arguments
+      const strs = collectStringLiterals(node);
+      literals.push(...strs);
+
+      // repeat(item) contributes identifier args (e.g. "item") to the path
+      if (fnName === "repeat") {
+        const args = getFunctionArgs(node);
+        if (args) path.push(...collectIdentifiers(args));
+        continue;
+      }
+
+      // first/last after "answer" → modifier
+      if (answerSeen && (fnName === "first" || fnName === "last")) {
+        modifier = fnName;
+        continue;
+      }
+
+      // ordinal(), where(), and other functions are allowed but don't add to path
+      continue;
+    }
+
+    // Non-terminal, non-function nodes are unexpected in a valid chain
     return undefined;
+  }
 
-  if (equalityExpr.children.length !== 3) return undefined;
-
-  const [left, op, right] = equalityExpr.children;
-  if (
-    !isIdentifier(left, "linkId") ||
-    !isTerminal(op) ||
-    op.value !== "="
-  )
+  // Step 3: Validate path shape
+  // Must contain "item" followed eventually by "answer" followed by value-like identifier(s)
+  const itemIdx = path.indexOf("item");
+  const answerIdx = path.indexOf("answer");
+  if (itemIdx === -1 || answerIdx === -1 || answerIdx <= itemIdx) {
     return undefined;
+  }
 
-  // right should be a Literal > String
-  if (!right || right.type !== "Literal" || isTerminal(right)) return undefined;
-  if (right.children.length !== 1) return undefined;
-  const strNode = right.children[0];
-  if (!strNode || strNode.type !== "String" || !isTerminal(strNode))
-    return undefined;
+  // Must have at least one value-like identifier after answer
+  const afterAnswer = path.slice(answerIdx + 1).filter((p) => p !== "answer");
+  const hasValue = afterAnswer.some(
+    (p) => p === "value" || (p.startsWith("value") && p.length > 5),
+  );
+  if (!hasValue && modifier === undefined) return undefined;
 
-  // Remove surrounding quotes
-  return strNode.value.slice(1, -1);
+  // Must have at least one string literal (the item identifier)
+  if (literals.length === 0) return undefined;
+
+  // Use the last literal as the item identifier (handles nested .item.where(...) chains)
+  const itemIdentifier = literals[literals.length - 1];
+
+  return { itemIdentifier, modifier };
 }
 
 // --- Variable resolution ---
@@ -380,7 +313,7 @@ function findAnswerFragments(
       fragments.push({
         from: node.from,
         to: node.to,
-        linkId: match.linkId,
+        itemIdentifier: match.itemIdentifier,
         modifier: match.modifier,
       });
       return; // Don't recurse into children of a matched node
@@ -402,12 +335,17 @@ function findAnswerFragments(
 }
 
 function composeLabel(
-  linkId: string,
+  itemIdentifier: string,
   modifier: "first" | "last" | undefined,
   questionnaireItems: QuestionnaireItemRegistry,
   prefix: string,
 ): string {
-  const itemText = questionnaireItems[linkId]?.text;
+  // Try as linkId first, then as item text
+  const item = questionnaireItems[itemIdentifier];
+  const itemText =
+    item?.text ??
+    Object.values(questionnaireItems).find((i) => i.text === itemIdentifier)
+      ?.text;
 
   const modifierPrefix =
     modifier === "first"
@@ -419,7 +357,7 @@ function composeLabel(
   if (itemText) {
     return `${modifierPrefix} ${itemText}`;
   } else {
-    return `${modifierPrefix} [${linkId}]`;
+    return `${modifierPrefix} [${itemIdentifier}]`;
   }
 }
 
@@ -478,7 +416,7 @@ function generateLabelInternal(
   ) {
     const fragment = fragments[0];
     const label = composeLabel(
-      fragment.linkId,
+      fragment.itemIdentifier,
       fragment.modifier,
       questionnaireItems,
       labelPrefix,
@@ -501,7 +439,7 @@ function generateLabelInternal(
 
     // Add the pill segment
     const label = composeLabel(
-      fragment.linkId,
+      fragment.itemIdentifier,
       fragment.modifier,
       questionnaireItems,
       labelPrefix,

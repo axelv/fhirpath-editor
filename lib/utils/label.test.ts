@@ -304,6 +304,46 @@ describe("generateLabel", () => {
     });
   });
 
+  describe("where(text='...') patterns", () => {
+    test("simple text-based filter", () => {
+      const result = generateLabel(
+        "%resource.item.where(text = 'Weight (kg)').answer.value",
+        questionnaire,
+      );
+      expectLabeled(result, "answer of Weight (kg)");
+    });
+
+    test("text-based filter with repeat(item)", () => {
+      const result = generateLabel(
+        "%resource.repeat(item).where(text = 'Weight (kg)').answer.value",
+        questionnaire,
+      );
+      expectLabeled(result, "answer of Weight (kg)");
+    });
+
+    test("text not found in questionnaire → shows text in brackets", () => {
+      const result = generateLabel(
+        "%resource.item.where(text = 'Unknown question').answer.value",
+        questionnaire,
+      );
+      expectLabeled(result, "answer of [Unknown question]");
+    });
+
+    test("hybrid expression mixing text-based filter with arithmetic", () => {
+      const expression =
+        "%resource.repeat(item).where(text = 'Weight (kg)').answer.value * 2.2";
+      const result = generateLabel(expression, questionnaire);
+      expectHybrid(result, 1);
+
+      if (result.type === "hybrid") {
+        const pill = result.segments.find((s) => s.type === "pill");
+        expect(pill?.type === "pill" && pill.label).toBe(
+          "answer of Weight (kg)",
+        );
+      }
+    });
+  });
+
   describe("custom label prefix", () => {
     test("custom prefix is used", () => {
       const result = generateLabel(
