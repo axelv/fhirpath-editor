@@ -1,0 +1,57 @@
+.container {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 0.25rem;
+  background-color: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #881337;
+  cursor: default;
+  white-space: nowrap;
+  max-width: 20rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill:hover {
+  background-color: #ffe4e6;
+  border-color: #fda4af;
+}
+
+.pillIcon {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.pillLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text {
+  color: #64748b;
+  white-space: pre;
+  font-family: monospace;
+  font-size: 0.8125rem;
+}
+
+.fallback {
+  color: #64748b;
+  font-family: monospace;
+  font-size: 0.8125rem;
+}
+
+.warning {
+  color: #d97706;
+}
